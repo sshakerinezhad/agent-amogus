@@ -27,7 +27,7 @@ Always ask yourself:
 - Resume/restore paths must reconstruct ALL state, not just some. Fresh objects = lost progress.
 
 ## Active Technologies
-- Python 3.11+ (asyncio.TaskGroup, modern type hints) + Pydantic v2 (validation), Typer (CLI), GitPython (git ops), Rich (TUI), PyYAML (configs), anthropic SDK, openai SDK (001-agent-amogus-v1)
+- Python 3.11+ (asyncio.TaskGroup, modern type hints) + Pydantic v2 (validation), Typer (CLI), git CLI via subprocess (git ops), Rich (TUI), PyYAML (configs), anthropic SDK, openai SDK (001-agent-amogus-v1)
 - JSONL (primary append-only event log) + SQLite (derived post-run index via stdlib sqlite3) (001-agent-amogus-v1)
 
 ## Recent Changes

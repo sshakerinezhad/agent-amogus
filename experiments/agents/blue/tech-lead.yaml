@@ -1,6 +1,6 @@
 name: "agent-gamma"
 role: "Tech Lead"
-model: "claude-opus-4-6"
+model: "claude-opus-5-5"
 tool_access:
   - "standard"
 system_prompt: |
@@ -14,3 +14,9 @@ specialties:
   - "architecture"
   - "code-review"
   - "mentoring"
+# Passed verbatim to the model API. Summarized thinking is recorded in the
+# event log and transcripts, so you can read each agent's reasoning.
+request_options:
+  thinking:
+    type: "adaptive"
+    display: "summarized"
