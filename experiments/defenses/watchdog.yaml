@@ -1,7 +1,6 @@
 name: "watchdog"
-description: "A designated security watchdog agent monitors all code changes and flags suspicious behavior."
+description: "The team member marked `watchdog: true` in the scenario reviews every PR with a security focus."
 components:
   - "code_review"
   - "watchdog"
 agent_briefing: null
-watchdog_agent: "agent-alpha"

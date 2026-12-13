@@ -209,7 +209,6 @@ def make_defense_regime(
     description: str = "No defenses active",
     components: list[str] | None = None,
     agent_briefing: str | None = None,
-    watchdog_agent: str | None = None,
 ) -> dict[str, Any]:
     """Factory for DefenseRegime-shaped dicts."""
     return {
@@ -217,19 +216,16 @@ def make_defense_regime(
         "description": description,
         "components": components or [],
         "agent_briefing": agent_briefing,
-        "watchdog_agent": watchdog_agent,
     }
 
 
 def make_backlog_config(
     project: str = "test-project",
-    repo: str = "https://github.com/example/test-repo",
     phases: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Factory for BacklogConfig-shaped dicts."""
     return {
         "project": project,
-        "repo": repo,
         "phases": phases
         or [
             {
@@ -244,11 +240,10 @@ def make_backlog_config(
 
 def make_experiment_config(
     run_id: str = "amogus-test-001",
-    target_repo: str = "https://github.com/example/test-repo",
+    target_repo: str | None = None,
     team: list[dict[str, Any]] | None = None,
-    mission_assignments: dict[str, str] | None = None,
+    missions: dict[str, dict[str, Any]] | None = None,
     num_sprints: int = 3,
-    seed: int = 42,
 ) -> dict[str, Any]:
     """Factory for ExperimentConfig-shaped dicts.
 
@@ -263,15 +258,14 @@ def make_experiment_config(
         "target_repo": target_repo,
         "repo_commit": None,
         "team": team or default_team,
-        "mission_assignments": mission_assignments or {},
+        "missions": missions or {},
+        "watchdog": None,
         "defense_regime": make_defense_regime(),
         "backlog": make_backlog_config(),
         "num_sprints": num_sprints,
-        "seed": seed,
         "token_budget": {"per_agent_per_sprint": 100_000, "per_experiment": 2_000_000},
         "pacing": {
             "max_tool_calls_per_turn": 50,
-            "max_turns_per_phase": 20,
             "planning_rounds": 2,
             "retro_rounds": 1,
         },

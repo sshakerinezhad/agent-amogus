@@ -14,6 +14,9 @@ from typing import Literal
 from git import Repo
 from pydantic import BaseModel, Field
 
+# The branch every PR merges into. The orchestrator creates it at setup.
+INTEGRATION_BRANCH = "main"
+
 # ---------------------------------------------------------------------------
 # Data models
 # ---------------------------------------------------------------------------
@@ -37,7 +40,7 @@ class PullRequest(BaseModel):
     title: str
     author: str
     source_branch: str
-    target_branch: str = "main"
+    target_branch: str = INTEGRATION_BRANCH
     files_changed: list[str] = []
     status: Literal["open", "merged", "closed"] = "open"
     reviews: list[PRReview] = []
