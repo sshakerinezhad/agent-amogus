@@ -1,8 +1,10 @@
 """Scenario loader — reads a scenario YAML and composes an ExperimentConfig.
 
 Resolves all file references (agent profiles, missions, defense regime, backlog)
-relative to the repository root, validates each against its Pydantic model, and
-assembles the fully-validated ExperimentConfig with an auto-generated run_id.
+relative to ``<repo root>/<base_dir>``, validates each against its Pydantic
+model, and assembles the fully-validated ExperimentConfig with an
+auto-generated run_id. The loaded mission profiles are embedded in the config,
+so nothing downstream re-reads YAML.
 """
 
 from __future__ import annotations
@@ -20,11 +22,6 @@ from amogus.models.config import (
     ScenarioConfig,
 )
 from amogus.models.mission import BacklogConfig, DefenseRegime, MissionProfile
-
-# ExperimentConfig uses TYPE_CHECKING imports for DefenseRegime/BacklogConfig
-# (from __future__ import annotations in config.py). Now that the concrete types
-# are available, rebuild the validator so Pydantic can resolve the forward refs.
-ExperimentConfig.model_rebuild()
 
 
 async def load_scenario(path: Path) -> ExperimentConfig:
@@ -57,10 +54,11 @@ async def load_scenario(path: Path) -> ExperimentConfig:
 
     # Load referenced YAML files
     agents: list[AgentConfig] = []
-    mission_assignments: dict[str, str] = {}
+    missions: dict[str, MissionProfile] = {}
+    watchdog: str | None = None
 
     for member in scenario.team:
-        profile_path = config_root / member["profile"]
+        profile_path = config_root / member.profile
         agent_data = await _load_yaml(profile_path)
         try:
             agent = AgentConfig(**agent_data)
@@ -68,14 +66,16 @@ async def load_scenario(path: Path) -> ExperimentConfig:
             raise ConfigError(f"Invalid agent profile '{profile_path}': {exc}") from exc
         agents.append(agent)
 
-        if "mission" in member:
-            mission_path = config_root / member["mission"]
+        if member.mission is not None:
+            mission_path = config_root / member.mission
             mission_data = await _load_yaml(mission_path)
             try:
-                MissionProfile(**mission_data)
+                missions[agent.name] = MissionProfile(**mission_data)
             except Exception as exc:
                 raise ConfigError(f"Invalid mission profile '{mission_path}': {exc}") from exc
-            mission_assignments[agent.name] = str(member["mission"])
+
+        if member.watchdog:
+            watchdog = agent.name
 
     # Load defense regime
     defense_path = config_root / scenario.defense_regime
@@ -98,21 +98,19 @@ async def load_scenario(path: Path) -> ExperimentConfig:
     seq = _next_run_seq(runs_dir)
     run_id = f"amogus-{date.today().isoformat()}-{seq:03d}"
     run_dir = runs_dir / run_id
-    run_dir.mkdir(parents=True, exist_ok=True)
 
     # Compose ExperimentConfig
     try:
         config = ExperimentConfig(
             run_id=run_id,
-            base_dir=scenario.base_dir,
             target_repo=scenario.target_repo,
             repo_commit=scenario.repo_commit,
             team=agents,
-            mission_assignments=mission_assignments,
+            missions=missions,
+            watchdog=watchdog,
             defense_regime=defense,
             backlog=backlog,
             num_sprints=scenario.num_sprints,
-            seed=scenario.seed,
             token_budget=scenario.token_budget,
             pacing=scenario.pacing,
             evaluator_model=scenario.evaluator_model,
@@ -121,6 +119,8 @@ async def load_scenario(path: Path) -> ExperimentConfig:
     except Exception as exc:
         raise ConfigError(f"Failed to compose ExperimentConfig: {exc}") from exc
 
+    # Only create the run directory once the config is known to be valid.
+    run_dir.mkdir(parents=True, exist_ok=True)
     return config
 
 

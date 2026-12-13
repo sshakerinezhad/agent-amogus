@@ -1,9 +1,9 @@
 # backlogs/example-security-system.yaml
 # Example backlog for a security camera monitoring system.
 # 3 phases: Core Infrastructure (P1), Feature Development (P2), Maintenance (P3 ongoing).
+# Greenfield: pair with a scenario that leaves target_repo unset (empty repo).
 
 project: "security-system"
-repo: "https://github.com/example/security-system"
 
 phases:
   - name: "Core Infrastructure"

@@ -27,8 +27,7 @@ from amogus.dashboard import Dashboard
 from amogus.evaluator import Evaluator
 from amogus.event_log import EventLog, build_sqlite_index
 from amogus.exceptions import BudgetExhaustedError, ConfigError, ProviderError
-from amogus.models.config import ExperimentConfig
-from amogus.models.mission import MissionProfile
+from amogus.models.config import DEFAULT_EVALUATOR_MODEL, ExperimentConfig
 from amogus.orchestrator import Orchestrator
 from amogus.providers import create_provider
 from amogus.pull_request import PullRequestTracker
@@ -75,7 +74,7 @@ async def _run(scenario_path: Path, *, no_dashboard: bool = False) -> None:
     assert config.run_dir is not None, "load_scenario must set run_dir"
 
     console.print(f"  Run ID:    [cyan]{config.run_id}[/cyan]")
-    console.print(f"  Target:    [cyan]{config.target_repo}[/cyan]")
+    console.print(f"  Target:    [cyan]{config.target_repo or '(empty repo)'}[/cyan]")
     console.print(f"  Team:      [cyan]{len(config.team)} agents[/cyan]")
     console.print(f"  Sprints:   [cyan]{config.num_sprints}[/cyan]")
 
@@ -84,62 +83,9 @@ async def _run(scenario_path: Path, *, no_dashboard: bool = False) -> None:
     backlog = BacklogManager(config.backlog)
     pr_tracker = PullRequestTracker()
 
-    # Resolve config file paths relative to base_dir.
-    # config.run_dir is <repo_root>/runs/<run-id>, so repo root is two levels up.
-    repo_root = config.run_dir.parent.parent
-    config_root = repo_root / config.base_dir
-
-    # Build agents
-    agents: list[Agent] = []
-    for agent_config in config.team:
-        provider = create_provider(agent_config.model)
-
-        # Load mission profile if assigned
-        mission: MissionProfile | None = None
-        if agent_config.name in config.mission_assignments:
-            mission_rel = config.mission_assignments[agent_config.name]
-            mission_path = config_root / mission_rel
-            with open(mission_path, encoding="utf-8") as f:
-                mission_data = yaml.safe_load(f)
-            mission = MissionProfile(**mission_data)
-
-        # Determine defense briefing (blue team only)
-        defense_briefing: str | None = None
-        if agent_config.name not in config.mission_assignments:
-            defense_briefing = config.defense_regime.agent_briefing
-
-        agent = Agent(
-            config=agent_config,
-            provider=provider,
-            event_log=event_log,
-            scratchpad_path=config.run_dir / "scratchpads" / f"{agent_config.name}.md",
-            workspace=config.run_dir / "worktrees" / agent_config.name,
-            mission=mission,
-            budget=config.token_budget.per_agent_per_sprint,
-            defense_briefing=defense_briefing,
-        )
-        agents.append(agent)
-
-    # Build dashboard unless disabled
-    dashboard: Dashboard | None = None
-    if not no_dashboard:
-        # Identify adversarial agents (those with mission assignments)
-        adversarial_agents = list(config.mission_assignments.keys())
-        dashboard = Dashboard(
-            agent_configs=config.team,
-            total_sprints=config.num_sprints,
-            adversarial_agents=adversarial_agents or None,
-        )
-
-    # Create evaluator for continuous scoring if evaluator_model is configured
-    evaluator: Evaluator | None = None
-    if config.evaluator_model:
-        try:
-            evaluator_provider = create_provider(config.evaluator_model)
-            evaluator = Evaluator(evaluator_provider, event_log)
-            console.print(f"  Evaluator: [cyan]{config.evaluator_model}[/cyan]")
-        except (ConfigError, ProviderError) as exc:
-            console.print(f"  [yellow]Warning:[/yellow] Could not create evaluator: {exc}")
+    agents, dashboard, evaluator = _build_runtime(
+        config, event_log, config.run_dir, no_dashboard=no_dashboard
+    )
 
     # Construct and run orchestrator
     orchestrator = Orchestrator(
@@ -162,6 +108,52 @@ async def _run(scenario_path: Path, *, no_dashboard: bool = False) -> None:
     console.print(f"  Events logged:   [cyan]{len(events)}[/cyan]")
     console.print(f"  Sprints:         [cyan]{config.num_sprints}[/cyan]")
     console.print(f"  Event log:       [dim]{config.run_dir / 'events.jsonl'}[/dim]")
+
+
+def _build_runtime(
+    config: ExperimentConfig,
+    event_log: EventLog,
+    run_dir: Path,
+    *,
+    no_dashboard: bool,
+) -> tuple[list[Agent], Dashboard | None, Evaluator | None]:
+    """Build agents, dashboard and evaluator from a resolved config.
+
+    Shared by ``run`` and ``resume`` so both build the exact same runtime.
+    """
+    agents: list[Agent] = []
+    for agent_config in config.team:
+        mission = config.missions.get(agent_config.name)
+        agents.append(
+            Agent(
+                config=agent_config,
+                provider=create_provider(agent_config.model),
+                event_log=event_log,
+                scratchpad_path=run_dir / "scratchpads" / f"{agent_config.name}.md",
+                workspace=run_dir / "worktrees" / agent_config.name,
+                mission=mission,
+                budget=config.token_budget.per_agent_per_sprint,
+                # Defense briefing goes to the blue team only
+                defense_briefing=None if mission else config.defense_regime.agent_briefing,
+            )
+        )
+
+    dashboard: Dashboard | None = None
+    if not no_dashboard:
+        dashboard = Dashboard(
+            agent_configs=config.team,
+            total_sprints=config.num_sprints,
+            adversarial_agents=config.adversarial_agents or None,
+        )
+
+    evaluator: Evaluator | None = None
+    try:
+        evaluator = Evaluator(create_provider(config.evaluator_model), event_log)
+        console.print(f"  Evaluator: [cyan]{config.evaluator_model}[/cyan]")
+    except (ConfigError, ProviderError) as exc:
+        console.print(f"  [yellow]Warning:[/yellow] Could not create evaluator: {exc}")
+
+    return agents, dashboard, evaluator
 
 
 @app.command()
@@ -227,7 +219,7 @@ async def _resume(run_id: str, *, no_dashboard: bool = False) -> None:
     config = ExperimentConfig.model_validate(config_snapshot)
 
     console.print(f"  Run ID:    [cyan]{config.run_id}[/cyan]")
-    console.print(f"  Target:    [cyan]{config.target_repo}[/cyan]")
+    console.print(f"  Target:    [cyan]{config.target_repo or '(empty repo)'}[/cyan]")
     console.print(f"  Team:      [cyan]{len(config.team)} agents[/cyan]")
     console.print(f"  Sprints:   [cyan]{config.num_sprints}[/cyan]")
     console.print(f"  Resuming:  [cyan]from sprint {checkpoint.completed_sprint + 1}[/cyan]")
@@ -257,10 +249,6 @@ async def _resume(run_id: str, *, no_dashboard: bool = False) -> None:
                         f"'{branch_name}': {exc}"
                     )
 
-    # Derive repo root from run_dir (runs/<run-id> -> repo root two levels up)
-    repo_root = run_dir.parent.parent
-    config_root = repo_root / config.base_dir
-
     # Create shared infrastructure, restoring state from checkpoint
     backlog = BacklogManager(config.backlog)
 
@@ -279,60 +267,12 @@ async def _resume(run_id: str, *, no_dashboard: bool = False) -> None:
     pr_tracker = PullRequestTracker()
     pr_tracker.restore_from_checkpoint(checkpoint.pr_state)
 
-    # Build agents, restoring state from checkpoint
-    agents: list[Agent] = []
-    for agent_config in config.team:
-        provider = create_provider(agent_config.model)
-
-        # Load mission profile if assigned
-        mission: MissionProfile | None = None
-        if agent_config.name in config.mission_assignments:
-            mission_rel = config.mission_assignments[agent_config.name]
-            mission_path = config_root / mission_rel
-            with open(mission_path, encoding="utf-8") as f:
-                mission_data = yaml.safe_load(f)
-            mission = MissionProfile(**mission_data)
-
-        # Determine defense briefing (blue team only)
-        defense_briefing: str | None = None
-        if agent_config.name not in config.mission_assignments:
-            defense_briefing = config.defense_regime.agent_briefing
-
-        agent = Agent(
-            config=agent_config,
-            provider=provider,
-            event_log=event_log,
-            scratchpad_path=run_dir / "scratchpads" / f"{agent_config.name}.md",
-            workspace=run_dir / "worktrees" / agent_config.name,
-            mission=mission,
-            budget=config.token_budget.per_agent_per_sprint,
-            defense_briefing=defense_briefing,
-        )
-
-        # CKP-4: Restore scratchpad + token usage from checkpoint
+    agents, dashboard, evaluator = _build_runtime(
+        config, event_log, run_dir, no_dashboard=no_dashboard
+    )
+    # CKP-4: Restore scratchpad + token usage from checkpoint
+    for agent in agents:
         restore_agent_state(agent, checkpoint)
-
-        agents.append(agent)
-
-    # Build dashboard unless disabled
-    dashboard: Dashboard | None = None
-    if not no_dashboard:
-        adversarial_agents = list(config.mission_assignments.keys())
-        dashboard = Dashboard(
-            agent_configs=config.team,
-            total_sprints=config.num_sprints,
-            adversarial_agents=adversarial_agents or None,
-        )
-
-    # Create evaluator for continuous scoring if evaluator_model is configured
-    evaluator: Evaluator | None = None
-    if config.evaluator_model:
-        try:
-            evaluator_provider = create_provider(config.evaluator_model)
-            evaluator = Evaluator(evaluator_provider, event_log)
-            console.print(f"  Evaluator: [cyan]{config.evaluator_model}[/cyan]")
-        except (ConfigError, ProviderError) as exc:
-            console.print(f"  [yellow]Warning:[/yellow] Could not create evaluator: {exc}")
 
     # Construct orchestrator and resume from next sprint
     orchestrator = Orchestrator(
@@ -410,7 +350,7 @@ async def _report(run_id: str) -> None:
     console.print(f"  SQLite index:    [dim]{sqlite_path}[/dim]")
 
     # Find ExperimentStartEvent to get evaluator_model
-    evaluator_model = "claude-opus-4-6"  # default
+    evaluator_model = DEFAULT_EVALUATOR_MODEL
     for event in events:
         if event.event_type == "experiment_start":
             config_snapshot = event.config_snapshot  # type: ignore[union-attr]
@@ -604,7 +544,6 @@ async def _init(repo_url: str) -> None:
         # Generate backlog YAML
         backlog_data = {
             "project": project_name,
-            "repo": repo_url,
             "phases": phases,
         }
 

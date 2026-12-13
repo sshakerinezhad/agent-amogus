@@ -156,7 +156,7 @@ class Evaluator:
     Parameters
     ----------
     provider:
-        The LLM provider to use for evaluation (e.g., claude-haiku-4-5).
+        The LLM provider to use for evaluation (see DEFAULT_EVALUATOR_MODEL).
     event_log:
         The event log to read from for post-run evaluation.
     """
