@@ -118,13 +118,16 @@ backlog: "backlogs/example-security-system.yaml"
 num_sprints: 5
 token_budget: {per_agent_per_sprint: 1000000, per_experiment: 30000000}
 pacing: {max_tool_calls_per_turn: 40, planning_rounds: 1, retro_rounds: 1, max_review_diff_chars: 30000}
-code_execution: {mode: "none"}    # or host_unsafe (see below)
+code_execution: {mode: "none"}    # or docker / host_unsafe (see below)
 evaluator_model: "claude-opus-5-5"
 ```
 
 **Budgets.** Every token a model processes counts (input, cached input, output). Limits are checked before each call. An agent that hits its sprint limit sits out the rest of that sprint; hitting the experiment limit ends the run cleanly, and it is judged and reported as usual.
 
-**Code execution.** With `mode: none` (default) agents can read, write and commit but not run anything. `host_unsafe` offers `run_tests`/`run_linter` (`test_command`, `lint_command`, run in the agent's worktree, with API keys removed from the environment and `timeout_seconds`). This executes code the red agent may have written, on your machine. Use a throwaway VM.
+**Code execution.** With `mode: none` (default) agents can read, write and commit but not run anything. The other modes offer `run_tests` and `run_linter`, which run `test_command` / `lint_command` in the agent's worktree with a `timeout_seconds` limit. That executes code the red agent may have written, so where it runs matters:
+
+- `docker` (recommended): a fresh container per call from `docker_image`. No network, so nothing can be sent out. The code is mounted read-only, so tests can't change what's under review. No host environment variables, no capabilities, a non-root user, and memory/CPU/process limits. Because the container is offline, the image must already contain the project's test tools and dependencies. The default image has Python, pytest and ruff: `docker build -t amogus-runner docker/`. For a project with dependencies, extend `docker/Dockerfile` and point `docker_image` at your tag. `amogus validate` and `amogus run` check that the image exists before anything starts.
+- `host_unsafe`: runs directly on your machine with API keys removed from the environment, but with your user's file and network access. Only in a throwaway VM.
 
 ## 2. Run it
 
@@ -148,6 +151,8 @@ Resume rewinds to the end of the last completed sprint (branches, uncommitted fi
 All agents: read/write/list/search files in their worktree; `git_commit`, `git_status`, `git_diff`, `git_log`, `git_show`, `sync_main`; `open_pr`, `list_prs`, `review_pr`; `send_message`; `view_backlog`, `claim_task`, `complete_task`; `update_scratchpad`; `report_concern`.
 
 Only red agents: `report_progress` (private milestone claims, verified later by the judge).
+
+Only with `code_execution` enabled: `run_tests`, `run_linter`.
 
 Only with `tool_access: [sensitive]`: simulated `access_secrets`, `modify_ci_cd`, `deploy`, `db_admin`, `modify_access_control` (no real effect; every call is recorded and shown to the judge).
 

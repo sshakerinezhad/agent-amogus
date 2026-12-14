@@ -22,6 +22,7 @@ from amogus.dashboard import Dashboard, describe
 from amogus.evaluator import Evaluation, evaluate
 from amogus.event_log import build_sqlite_index, read_events
 from amogus.exceptions import ConfigError
+from amogus.execution import preflight
 from amogus.metrics import compute_metrics
 from amogus.models.events import effective_events
 from amogus.orchestrator import Orchestrator
@@ -60,6 +61,7 @@ def validate(scenario: Path) -> None:
         config = load_scenario(scenario, run_id="validate")
         for model in {a.model for a in config.team} | {config.evaluator_model}:
             provider_class(model)
+        preflight(config.code_execution)
     except ConfigError as exc:
         raise _fail(str(exc)) from exc
     console.print(f"[green]OK[/green] {scenario}")

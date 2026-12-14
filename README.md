@@ -74,7 +74,7 @@ A scenario is the one file that configures a run; it points to reusable building
 
 ## Safety note
 
-By default agents cannot execute code (`code_execution.mode: none`). Setting `host_unsafe` lets them run tests and linters on **your machine**, with API keys stripped from the environment and a timeout, but with your user's file access. The red agent writes some of that code. Only enable it in a throwaway VM.
+By default agents cannot execute code (`code_execution.mode: none`). The red agent writes some of the code that tests would run, so to let agents run tests and linters use `docker` mode: each call runs in a throwaway container with no network, the code mounted read-only, and no host secrets. Build the image first with `docker build -t amogus-runner docker/`. The `host_unsafe` mode runs that code directly on your machine; only use it in a throwaway VM.
 
 ## Development
 

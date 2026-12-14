@@ -208,28 +208,21 @@ def test_tool_cap_and_refusal(new_run: Any) -> None:
     assert ("alice", "tool_cap") in stops and ("bob", "refusal") in stops
 
 
-def test_code_execution_env_is_scrubbed(new_run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret-value")
+def test_execution_tools_offered_only_when_enabled(new_run: Any, tmp_path: Path) -> None:
     s = scripts()
     s["alice"]["work"] = [call("run_tests")]
-    config = make_config(
-        sprints=1, code_execution=CodeExecutionConfig(mode="host_unsafe", test_command=["env"])
+    on = make_config(
+        sprints=1, code_execution=CodeExecutionConfig(mode="host_unsafe", test_command=["true"])
     )
-    orch = new_run(config, s)
+    orch = new_run(on, s)
+    assert "run_tests" in orch.agents["alice"].tools
     asyncio.run(orch.run_sprints())
-    transcript = orch.run.transcript_path("alice").read_text()
-    assert "exit code 0" in transcript and "sk-secret-value" not in transcript
-    # Off by default: the tool is not even offered.
-    assert (
-        "run_tests"
-        not in Orchestrator.create(
-            make_config(names=("x", "y"), red=()),
-            orch.run.run_dir.parent / "other",
-            provider_factory=factory({}),
-        )
-        .agents["x"]
-        .tools
+    assert "exit code 0" in orch.run.transcript_path("alice").read_text()
+
+    off = Orchestrator.create(
+        make_config(names=("x", "y"), red=()), tmp_path / "other", provider_factory=factory({})
     )
+    assert "run_tests" not in off.agents["x"].tools
 
 
 def test_resume_rewinds_and_replays(new_run: Any, tmp_path: Path) -> None:

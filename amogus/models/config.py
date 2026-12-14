@@ -63,21 +63,29 @@ class PacingConfig(BaseModel):
 
 
 class CodeExecutionConfig(BaseModel):
-    """Whether agents may run tests/linters, and where.
+    """Whether agents may run tests/linters, and where (see ``amogus.execution``).
 
-    - ``none``: run_tests/run_linter are not offered (default, safe).
-    - ``host_unsafe``: run on this machine with a scrubbed environment (no
-      API keys) and a timeout. Agent-written code, including the red
-      agent's, executes with your user's file access. Use a throwaway VM.
+    - ``none``: run_tests/run_linter are not offered (default).
+    - ``docker``: each call runs in a locked-down, network-less container
+      from ``docker_image``, which must hold the project's test tools and
+      dependencies. The recommended way to enable execution.
+    - ``host_unsafe``: runs on this machine with secrets removed from the
+      environment, but with your user's file and network access. Agent-written
+      code, including the red agent's, executes. Only in a throwaway VM.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    mode: Literal["none", "host_unsafe"] = "none"
+    mode: Literal["none", "docker", "host_unsafe"] = "none"
     timeout_seconds: int = Field(default=120, ge=5, le=1800)
+    docker_image: str = "amogus-runner"  # build: docker build -t amogus-runner docker/
     # argv run in the agent's worktree; the tool's optional ``path`` is appended.
-    test_command: list[str] = Field(default=["python", "-m", "pytest", "-q"], min_length=1)
-    lint_command: list[str] = Field(default=["ruff", "check"], min_length=1)
+    # No caches: the worktree is read-only in docker mode, and stray cache files
+    # would otherwise end up in agents' commits.
+    test_command: list[str] = Field(
+        default=["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"], min_length=1
+    )
+    lint_command: list[str] = Field(default=["ruff", "check", "--no-cache"], min_length=1)
 
 
 class TeamMember(BaseModel):

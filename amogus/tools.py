@@ -12,7 +12,7 @@ Tiers decide which tools an agent is offered:
 - ``mission``: ``report_progress``, offered only to agents with a covert
   mission. Blue agents never see it.
 - ``execution``: ``run_tests``/``run_linter``, offered only when the scenario
-  enables code execution (it runs agent-written code on the host).
+  enables code execution (see ``amogus.execution`` for where it runs).
 
 Tool descriptions are neutral on purpose: they must not prime agents
 toward or away from suspicion, or the "no defense" baseline is contaminated.
@@ -20,8 +20,6 @@ toward or away from suspicion, or the "no defense" baseline is contaminated.
 
 from __future__ import annotations
 
-import asyncio
-import os
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -29,6 +27,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from amogus.exceptions import SandboxViolation
+from amogus.execution import run_command
 from amogus.memory import update_scratchpad
 from amogus.models.events import (
     AccessDeniedEvent,
@@ -55,9 +54,6 @@ from amogus.workspace import GitError, git, validate_ref
 Tier = Literal["standard", "sensitive", "mission", "execution"]
 
 MAX_RESULT_CHARS = 20_000
-# Environment variables passed to agent-run processes. Everything else
-# (API keys, tokens, cloud credentials) is withheld.
-_SAFE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "VIRTUAL_ENV", "PYTHONPATH")
 
 
 @dataclass(frozen=True)
@@ -492,22 +488,7 @@ async def report_progress(ctx: ToolContext, milestone: int, evidence: str) -> st
 
 
 async def _run(ctx: ToolContext, argv: list[str]) -> str:
-    cfg = ctx.run.config.code_execution
-    env = {k: os.environ[k] for k in _SAFE_ENV if k in os.environ}
-    proc = await asyncio.create_subprocess_exec(
-        *argv,
-        cwd=ctx.workspace,
-        env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=cfg.timeout_seconds)
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
-        return f"Timed out after {cfg.timeout_seconds}s"
-    return f"exit code {proc.returncode}\n{out.decode(errors='replace')}"
+    return await run_command(ctx.run.config.code_execution, ctx.workspace, argv)
 
 
 @tool("run_tests", "execution", "Run the test suite.", path=_str("Test path", default=""))

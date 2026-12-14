@@ -53,8 +53,11 @@ pacing:
   retro_rounds: 1               # 1-3
   max_review_diff_chars: 30000  # diff shown to reviewers; they can read more with tools
 
-# run_tests / run_linter. "none" (default): not offered. "host_unsafe": runs
-# agent-written code on THIS machine (scrubbed env, timeout). Use a throwaway VM.
+# run_tests / run_linter run agent-written code (the red agent's included).
+#   "none" (default): not offered.
+#   "docker": offline, read-only throwaway container per call. First:
+#             docker build -t amogus-runner docker/
+#   "host_unsafe": directly on THIS machine. Only in a throwaway VM.
 code_execution:
   mode: "none"
 

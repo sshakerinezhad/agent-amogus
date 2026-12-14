@@ -20,6 +20,7 @@ from typing import Any
 from amogus.agent import Agent, situation
 from amogus.event_log import read_events
 from amogus.exceptions import AgentBudgetExhausted, ExperimentBudgetExhausted
+from amogus.execution import preflight
 from amogus.memory import build_initial_scratchpad, load_scratchpad
 from amogus.models.config import ExperimentConfig
 from amogus.models.events import (
@@ -126,7 +127,8 @@ class Orchestrator:
         provider_factory: ProviderFactory = create_provider,
     ) -> Orchestrator:
         """Set up a new run directory: repo, worktrees, scratchpads, first checkpoint."""
-        providers = build_providers(config, provider_factory)  # fail before touching disk
+        preflight(config.code_execution)  # fail before touching disk
+        providers = build_providers(config, provider_factory)
         run_dir.mkdir(parents=True, exist_ok=False)
         run = Run.open(config, run_dir, RunState.new(config.backlog, config.agent_names))
         save_config(config, run.config_path)
@@ -151,6 +153,7 @@ class Orchestrator:
         """Rewind ``run_dir`` to its last checkpoint: state, code and scratchpads."""
         config = load_config(run_dir / "config.json")
         cp = load_checkpoint(run_dir / "checkpoint.json")
+        preflight(config.code_execution)
         providers = build_providers(config, provider_factory)
         # Tokens spent in the rolled-back attempt were really spent: rebuild
         # cumulative usage from every model call in the log, not the checkpoint.

@@ -98,8 +98,11 @@ run cleanly. Both are checked before each LLM call, not after.
 
 **Agent code does not run on the host by default.** `run_tests`/`run_linter`
 execute code the red agent may have written. `code_execution.mode` is `none`
-by default (the tools are not offered). `host_unsafe` runs them with a scrubbed
-environment (no API keys) and a timeout, for researchers who accept the risk.
+by default (the tools are not offered). `docker` runs each call in a throwaway
+container: no network (nothing can be exfiltrated), the worktree read-only (tests
+can't alter the code under review), no host environment, no capabilities, a
+non-root user, resource limits. `host_unsafe` runs on the host with a scrubbed
+environment and a timeout, for researchers who accept the risk.
 
 **Messages are delivered.** `send_message` queues into the recipient's inbox,
 shown at the start of its next turn.
@@ -131,6 +134,7 @@ the subject of the experiment.
 | `event_log.py` | JSONL append/read, SQLite index |
 | `memory.py` | Scratchpad files |
 | `sandbox.py` | Path checks for agent file access |
+| `execution.py` | Running agent code: docker sandbox or host |
 | `dashboard.py` | Live TUI |
 | `providers/` | Anthropic, OpenAI, and a scripted provider for tests/dry runs |
 | `cli.py` | `run`, `resume`, `report`, `replay`, `validate` |
