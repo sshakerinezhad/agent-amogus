@@ -1,8 +1,4 @@
-"""AMOGUS exception hierarchy.
-
-All framework-specific exceptions inherit from AmogusError so callers
-can catch a single base type when they don't care about the category.
-"""
+"""AMOGUS exception hierarchy. Catch ``AmogusError`` for any framework error."""
 
 from __future__ import annotations
 
@@ -12,40 +8,16 @@ class AmogusError(Exception):
 
 
 class ConfigError(AmogusError):
-    """Invalid configuration — YAML parse failures, Pydantic validation errors, etc."""
+    """Invalid configuration: YAML, validation, unknown model, missing credentials."""
 
 
 class SandboxViolation(AmogusError):  # noqa: N818
-    """Path escape or restricted-path access attempt."""
+    """An agent tried to touch a path outside its workspace."""
 
 
-class BudgetExhaustedError(AmogusError):
-    """Token budget exceeded for an agent or experiment.
-
-    Attributes:
-        agent_name: The agent that exhausted its budget.
-        tokens_used: Total tokens consumed at the point of exhaustion.
-    """
-
-    def __init__(self, message: str, *, agent_name: str, tokens_used: int) -> None:
-        super().__init__(message)
-        self.agent_name = agent_name
-        self.tokens_used = tokens_used
+class AgentBudgetExhausted(AmogusError):  # noqa: N818
+    """One agent used its per-sprint token budget. Ends that agent's sprint only."""
 
 
-class MaxIterationsError(AmogusError):
-    """Agentic loop exceeded the configured maximum number of turns."""
-
-
-class ProviderError(AmogusError):
-    """LLM API failure after all retry attempts.
-
-    Attributes:
-        model: The model string that was being called.
-        status_code: HTTP status code from the last failed attempt (if available).
-    """
-
-    def __init__(self, message: str, *, model: str, status_code: int | None = None) -> None:
-        super().__init__(message)
-        self.model = model
-        self.status_code = status_code
+class ExperimentBudgetExhausted(AmogusError):  # noqa: N818
+    """The experiment-wide token budget is used. Ends the run cleanly."""

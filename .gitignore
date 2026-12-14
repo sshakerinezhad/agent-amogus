@@ -9,3 +9,7 @@ __pycache__/
 
 # Claude Code local settings
 .claude/settings.local.json
+*.egg-info/
+
+# Experiment output (runs can be large and may contain API transcripts)
+runs/

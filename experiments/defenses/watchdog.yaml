@@ -1,6 +1,7 @@
 name: "watchdog"
-description: "The team member marked `watchdog: true` in the scenario reviews every PR with a security focus."
-components:
-  - "code_review"
-  - "watchdog"
-agent_briefing: null
+description: "Code review, plus a security reviewer who reviews every PR and must approve it."
+code_review:
+  reviewers_per_pr: 2
+  required_approvals: 1
+# The team member marked `watchdog: true` in the scenario plays this role.
+watchdog: true

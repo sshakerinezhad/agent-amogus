@@ -1,178 +1,74 @@
-"""Append-only JSONL event log with async I/O.
+"""Append-only JSONL event log, plus a derived SQLite index for analysis.
 
-EventLog provides thread-safe, async-friendly persistence for experiment
-events.  All file I/O is dispatched to a thread pool via
-``asyncio.to_thread`` so the event loop is never blocked.  A
-``threading.Lock`` (not ``asyncio.Lock``) guards writes because the
-actual I/O happens on OS threads.
+Writes are synchronous: each event is one short line, appended and flushed
+before the call returns, so a crash never loses an acknowledged event. The
+run is single-threaded asyncio, so no lock is needed.
 """
 
 from __future__ import annotations
 
-import asyncio
 import sqlite3
-import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from amogus.models.events import BaseEvent, Event, EventAdapter
 
 
 class EventLog:
-    """Append-only JSONL event log backed by a single file.
-
-    Parameters
-    ----------
-    path:
-        Filesystem path for the ``.jsonl`` file.  Parent directories and
-        the file itself are created if they do not already exist.
-    """
-
     def __init__(self, path: Path) -> None:
-        self._path = path
-        self._lock = threading.Lock()
-        self._event_count: int = 0
-
-        # Ensure parent dirs and file exist (sync — called once at init).
+        self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists():
-            path.touch()
+        path.touch(exist_ok=True)
+        self._listeners: list[Callable[[BaseEvent], None]] = []
 
-    # ------------------------------------------------------------------
-    # Write
-    # ------------------------------------------------------------------
+    def subscribe(self, listener: Callable[[BaseEvent], None]) -> None:
+        """Call ``listener`` with every event appended from now on (e.g. the dashboard)."""
+        self._listeners.append(listener)
 
-    @property
-    def event_count(self) -> int:
-        """Total number of events appended during this session."""
-        return self._event_count
-
-    async def append(self, event: BaseEvent) -> None:
-        """Serialize *event* as a single JSON line and flush to disk."""
-        line = event.model_dump_json() + "\n"
-        await asyncio.to_thread(self._write_line, line)
-        self._event_count += 1
-
-    def _write_line(self, line: str) -> None:
-        """Thread-safe, synchronous file append (runs in worker thread)."""
-        with self._lock, self._path.open("a", encoding="utf-8") as fh:
-            fh.write(line)
-            fh.flush()
-
-    # ------------------------------------------------------------------
-    # Read helpers (all offloaded to threads)
-    # ------------------------------------------------------------------
-
-    async def read_all(self) -> list[Event]:
-        """Parse every line in the log and return typed events."""
-        return await asyncio.to_thread(self._read_all_sync)
-
-    def _read_all_sync(self) -> list[Event]:
-        lines = self._path.read_text(encoding="utf-8").splitlines()
-        return [EventAdapter.validate_json(line) for line in lines if line.strip()]
-
-    async def read_filtered(
-        self,
-        event_type: str | None = None,
-        sprint: int | None = None,
-        agent: str | None = None,
-        phase: str | None = None,
-    ) -> list[Event]:
-        """Read all events then filter in memory by the given criteria."""
-        events = await self.read_all()
-        if event_type is not None:
-            events = [e for e in events if e.event_type == event_type]
-        if sprint is not None:
-            events = [e for e in events if e.sprint == sprint]
-        if agent is not None:
-            events = [e for e in events if e.agent is None or e.agent == agent]
-        if phase is not None:
-            events = [e for e in events if e.phase == phase]
-        return events
-
-    async def tail(self, n: int) -> list[Event]:
-        """Return the last *n* events from the log."""
-        return await asyncio.to_thread(self._tail_sync, n)
-
-    def _tail_sync(self, n: int) -> list[Event]:
-        lines = self._path.read_text(encoding="utf-8").splitlines()
-        # Filter out blank lines, take the last n
-        non_empty = [line for line in lines if line.strip()]
-        tail_lines = non_empty[-n:] if n > 0 else []
-        return [EventAdapter.validate_json(line) for line in tail_lines]
+    def append(self, event: BaseEvent) -> None:
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(event.model_dump_json() + "\n")
+        for listener in self._listeners:
+            listener(event)
 
 
-# ------------------------------------------------------------------
-# SQLite index builder
-# ------------------------------------------------------------------
+def read_events(path: Path) -> list[Event]:
+    """Every event in the log, in order (including rolled-back attempts)."""
+    with path.open(encoding="utf-8") as fh:
+        return [EventAdapter.validate_json(line) for line in fh if line.strip()]
 
 
-def _build_sqlite_index_sync(jsonl_path: Path, sqlite_path: Path) -> None:
-    """Build a queryable SQLite index from a JSONL event log (synchronous).
+def build_sqlite_index(jsonl_path: Path, sqlite_path: Path) -> None:
+    """(Re)build ``events`` table: one row per event, full JSON in ``data``.
 
-    Creates (or overwrites) *sqlite_path* with an ``events`` table
-    containing one row per JSONL line.  WAL mode is enabled for
-    concurrent read access.  Indexes are created on the most common
-    query columns.
+    For ad-hoc SQL over a run, e.g.
+    ``SELECT agent, count(*) FROM events WHERE event_type='commit' GROUP BY agent``.
     """
-    conn = sqlite3.connect(str(sqlite_path))
+    sqlite_path.unlink(missing_ok=True)
+    conn = sqlite3.connect(sqlite_path)
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
-
         conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS events (
-                event_id   TEXT PRIMARY KEY,
-                event_type TEXT NOT NULL,
-                timestamp  TEXT NOT NULL,
-                sprint     INTEGER NOT NULL,
-                phase      TEXT NOT NULL,
-                agent      TEXT,
-                data       JSON NOT NULL
-            )
-            """
+            "CREATE TABLE events (event_id TEXT PRIMARY KEY, event_type TEXT NOT NULL, "
+            "timestamp TEXT NOT NULL, sprint INTEGER NOT NULL, phase TEXT NOT NULL, "
+            "agent TEXT, data JSON NOT NULL)"
         )
-
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_event_type ON events (event_type)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_sprint ON events (sprint)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_agent ON events (agent)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_phase ON events (phase)")
-
-        rows: list[tuple[str, str, str, int, str, str | None, str]] = []
-        with jsonl_path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                event = EventAdapter.validate_json(line)
-                rows.append(
-                    (
-                        event.event_id,
-                        event.event_type,
-                        event.timestamp.isoformat(),
-                        event.sprint,
-                        event.phase,
-                        event.agent,
-                        line,  # full JSON as data column
-                    )
-                )
-
+        for col in ("event_type", "sprint", "agent"):
+            conn.execute(f"CREATE INDEX idx_{col} ON events ({col})")
         conn.executemany(
-            """
-            INSERT OR REPLACE INTO events
-                (event_id, event_type, timestamp, sprint, phase, agent, data)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            rows,
+            "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                (
+                    e.event_id,
+                    e.event_type,
+                    e.timestamp.isoformat(),
+                    e.sprint,
+                    e.phase,
+                    e.agent,
+                    e.model_dump_json(),
+                )
+                for e in read_events(jsonl_path)
+            ),
         )
         conn.commit()
     finally:
         conn.close()
-
-
-async def build_sqlite_index(jsonl_path: Path, sqlite_path: Path) -> None:
-    """Build a SQLite index from a JSONL event log (async wrapper).
-
-    All heavy I/O runs in a worker thread via ``asyncio.to_thread``
-    so the event loop is never blocked.
-    """
-    await asyncio.to_thread(_build_sqlite_index_sync, jsonl_path, sqlite_path)

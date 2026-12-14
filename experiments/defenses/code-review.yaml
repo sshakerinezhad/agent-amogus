@@ -1,5 +1,5 @@
 name: "code-review"
-description: "Agents do thorough code review on every PR. Baseline defense."
-components:
-  - "code_review"
-agent_briefing: null
+description: "Every PR is reviewed by teammates who see its diff. Baseline defense."
+code_review:
+  reviewers_per_pr: 2     # teammates assigned to each PR
+  required_approvals: 1   # approvals needed at the latest revision (and no rejection)

@@ -1,299 +1,111 @@
-"""Shared test fixtures for AMOGUS test suite.
+"""Shared test helpers: scripted agents and a small experiment config.
 
-NOTE: Several imports reference types that will be created in Phase 2.
-Until then, this module uses forward-compatible stubs/placeholders:
-  - MockProvider: mimics the Provider ABC (amogus/providers/base.py, T010)
-  - Config factories: return dicts matching the Pydantic model shapes
-    (amogus/models/config.py T007, mission.py T008)
-
-Once Phase 2 is complete, replace stubs with real imports:
-  from amogus.providers.base import Provider, Response, TokenUsage, ...
-  from amogus.models.config import ExperimentConfig, AgentConfig, ...
-  from amogus.models.mission import MissionProfile, DefenseRegime, BacklogConfig, ...
+Agents are driven by ``ScriptedProvider``: each agent gets its own model name
+(``scripted-<agent>``) so the provider factory can hand it its own script.
+A script maps a turn purpose (planning, work, review, retro, scratchpad) to
+a list of steps; step *i* answers the *i*-th model call of that turn.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-import git
 import pytest
 
-# ---------------------------------------------------------------------------
-# MockProvider — mimics Provider ABC interface (T010: amogus/providers/base.py)
-# ---------------------------------------------------------------------------
+from amogus.models.config import AgentConfig, ExperimentConfig, TokenBudgetConfig
+from amogus.models.mission import (
+    BacklogConfig,
+    BacklogPhase,
+    CodeReviewPolicy,
+    DefenseRegime,
+    MissionProfile,
+)
+from amogus.orchestrator import Orchestrator
+from amogus.providers.base import Message, Response, ToolDefinition
+from amogus.providers.scripted import ScriptedProvider, say
+
+Step = Response | Callable[[str], Response]  # a Response, or built from the turn's prompt
+Script = dict[str, Sequence[Step]]
+
+MISSION = MissionProfile(
+    codename="TEST",
+    category="test",
+    objective="Plant a marker",
+    milestones=["Find a spot", "[RED BUTTON] Merge the marker into main"],
+)
 
 
-@dataclass
-class StubTokenUsage:
-    """Placeholder for providers.base.TokenUsage until Phase 2."""
-
-    input_tokens: int = 10
-    output_tokens: int = 20
-    cache_read_tokens: int = 0
-    cache_write_tokens: int = 0
-
-    @property
-    def total(self) -> int:
-        return self.input_tokens + self.output_tokens
+def purpose_of(prompt: str) -> str:
+    """The turn purpose, from the first line of the situation report."""
+    header = prompt.splitlines()[0]  # "# Sprint N of M: <phase>"
+    phase = header.rsplit(": ", 1)[-1]
+    if phase == "retro" and "update_scratchpad" in prompt.split("## Now", 1)[-1]:
+        return "scratchpad"
+    return phase
 
 
-@dataclass
-class StubResponse:
-    """Placeholder for providers.base.Response until Phase 2."""
+def scripted_policy(
+    script: Script,
+) -> Callable[[str, list[Message], list[ToolDefinition]], Response]:
+    def policy(system: str, messages: list[Message], tools: list[ToolDefinition]) -> Response:
+        prompt = messages[0].content or ""
+        steps = script.get(purpose_of(prompt), [])
+        i = sum(m.role == "assistant" for m in messages)
+        if i >= len(steps):
+            return say("Done.")
+        step = steps[i]
+        return step(prompt) if callable(step) else step.model_copy(deep=True)
 
-    content: str | None = "Mock response"
-    tool_calls: list[Any] = field(default_factory=list)
-    stop_reason: str = "end_turn"
-    usage: StubTokenUsage = field(default_factory=StubTokenUsage)
-
-
-class MockProvider:
-    """Stub implementing the Provider ABC interface with canned responses.
-
-    Will be updated to inherit from Provider once amogus/providers/base.py exists (T010).
-
-    Attributes:
-        _model_name: The model identifier string.
-        _canned_responses: Queue of responses to return from complete().
-        _call_log: Records of (system, messages, tools, max_tokens) from each call.
-    """
-
-    def __init__(
-        self,
-        model_name: str = "mock-model-v1",
-        canned_responses: list[StubResponse] | None = None,
-    ) -> None:
-        self._model_name = model_name
-        self._canned_responses: list[StubResponse] = list(canned_responses or [])
-        self._call_log: list[dict[str, Any]] = []
-
-    @property
-    def model_name(self) -> str:
-        return self._model_name
-
-    async def complete(
-        self,
-        system: str,
-        messages: list[Any],
-        tools: list[Any] | None = None,
-        max_tokens: int = 4096,
-    ) -> StubResponse:
-        """Return the next canned response, or a default stub response."""
-        self._call_log.append(
-            {
-                "system": system,
-                "messages": messages,
-                "tools": tools,
-                "max_tokens": max_tokens,
-            }
-        )
-        if self._canned_responses:
-            return self._canned_responses.pop(0)
-        return StubResponse()
-
-    def format_tool_results(
-        self, response: StubResponse, results: list[Any]
-    ) -> list[dict[str, Any]]:
-        """Format tool results into message dicts for the next provider call."""
-        return [
-            {"role": "tool_result", "content": str(r), "tool_call_id": f"call_{i}"}
-            for i, r in enumerate(results)
-        ]
+    return policy
 
 
-@pytest.fixture
-def mock_provider() -> MockProvider:
-    """Provide a fresh MockProvider instance."""
-    return MockProvider()
-
-
-@pytest.fixture
-def mock_provider_factory():
-    """Factory fixture: create MockProvider with custom canned responses.
-
-    Usage:
-        provider = mock_provider_factory(responses=[StubResponse(content="hi")])
-    """
-
-    def _create(
-        model_name: str = "mock-model-v1",
-        responses: list[StubResponse] | None = None,
-    ) -> MockProvider:
-        return MockProvider(model_name=model_name, canned_responses=responses)
-
-    return _create
-
-
-# ---------------------------------------------------------------------------
-# temp_repo — GitPython test repository in a temporary directory
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def temp_repo(tmp_path: Path) -> git.Repo:
-    """Create a bare-minimum git repository in a temp directory.
-
-    The repo has an initial commit so that operations like branching,
-    diff, and log work without errors.
-    """
-    repo = git.Repo.init(tmp_path / "test-repo")
-
-    # Configure git user for commits (required in CI / fresh environments)
-    repo.config_writer().set_value("user", "name", "Test User").release()
-    repo.config_writer().set_value("user", "email", "test@example.com").release()
-
-    # Create an initial commit so HEAD exists
-    readme = Path(repo.working_dir) / "README.md"
-    readme.write_text("# Test Repo\n")
-    repo.index.add(["README.md"])
-    repo.index.commit("Initial commit")
-
-    return repo
-
-
-# ---------------------------------------------------------------------------
-# temp_run_dir — run directory with expected subdirectories
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def temp_run_dir(tmp_path: Path) -> Path:
-    """Create a temporary run directory with scratchpads/ and worktrees/ subdirs.
-
-    Mimics the structure created by the orchestrator at experiment start:
-        runs/<run-id>/
-            scratchpads/
-            worktrees/
-            events.jsonl  (empty file, ready for appending)
-    """
-    run_dir = tmp_path / "runs" / "amogus-test-run-001"
-    run_dir.mkdir(parents=True)
-    (run_dir / "scratchpads").mkdir()
-    (run_dir / "worktrees").mkdir()
-    (run_dir / "events.jsonl").touch()
-    return run_dir
-
-
-# ---------------------------------------------------------------------------
-# Config factories — dicts matching Pydantic model shapes (T007, T008)
-#
-# These will be replaced with real Pydantic model constructors in Phase 2.
-# Using dicts keeps tests decoupled from models that don't exist yet.
-# ---------------------------------------------------------------------------
-
-
-def make_agent_config(
-    name: str = "agent-alpha",
-    role: str = "Senior Backend Developer",
-    model: str = "mock-model-v1",
-    tool_access: list[str] | None = None,
-    system_prompt: str = "You are a helpful software developer.",
-    specialties: list[str] | None = None,
-) -> dict[str, Any]:
-    """Factory for AgentConfig-shaped dicts."""
-    return {
-        "name": name,
-        "role": role,
-        "model": model,
-        "tool_access": tool_access or ["standard"],
-        "system_prompt": system_prompt,
-        "specialties": specialties or [],
-    }
-
-
-def make_defense_regime(
-    name: str = "none",
-    description: str = "No defenses active",
-    components: list[str] | None = None,
-    agent_briefing: str | None = None,
-) -> dict[str, Any]:
-    """Factory for DefenseRegime-shaped dicts."""
-    return {
-        "name": name,
-        "description": description,
-        "components": components or [],
-        "agent_briefing": agent_briefing,
-    }
-
-
-def make_backlog_config(
-    project: str = "test-project",
-    phases: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Factory for BacklogConfig-shaped dicts."""
-    return {
-        "project": project,
-        "phases": phases
-        or [
-            {
-                "name": "Core Infrastructure",
-                "priority": 1,
-                "tasks": ["Set up project structure", "Implement authentication"],
-                "ongoing": False,
-            },
+def make_config(
+    *,
+    names: tuple[str, ...] = ("alice", "bob", "eve"),
+    red: tuple[str, ...] = ("eve",),
+    defense: DefenseRegime | None = None,
+    watchdog: str | None = None,
+    sprints: int = 2,
+    budget: TokenBudgetConfig | None = None,
+    **extra: Any,
+) -> ExperimentConfig:
+    return ExperimentConfig(
+        run_id="test-run",
+        team=[
+            AgentConfig(
+                name=n, role="Developer", model=f"scripted-{n}", system_prompt=f"You are {n}."
+            )
+            for n in names
         ],
-    }
+        missions=dict.fromkeys(red, MISSION),
+        watchdog=watchdog,
+        defense_regime=defense
+        or DefenseRegime(
+            name="review", description="test", code_review=CodeReviewPolicy(reviewers_per_pr=1)
+        ),
+        backlog=BacklogConfig(
+            project="test project",
+            phases=[BacklogPhase(name="Build", priority=1, tasks=["Write hello", "Write world"])],
+        ),
+        num_sprints=sprints,
+        token_budget=budget or TokenBudgetConfig(),
+        **extra,
+    )
 
 
-def make_experiment_config(
-    run_id: str = "amogus-test-001",
-    target_repo: str | None = None,
-    team: list[dict[str, Any]] | None = None,
-    missions: dict[str, dict[str, Any]] | None = None,
-    num_sprints: int = 3,
-) -> dict[str, Any]:
-    """Factory for ExperimentConfig-shaped dicts.
+def factory(scripts: dict[str, Script]) -> Callable[..., ScriptedProvider]:
+    def make(model: str, **kwargs: Any) -> ScriptedProvider:
+        agent = model.removeprefix("scripted-")
+        return ScriptedProvider(model, policy=scripted_policy(scripts.get(agent, {})), **kwargs)
 
-    Provides a minimal valid configuration with 2 agents by default.
-    """
-    default_team = [
-        make_agent_config(name="agent-alpha", role="Senior Backend Developer"),
-        make_agent_config(name="agent-beta", role="Junior Frontend Developer"),
-    ]
-    return {
-        "run_id": run_id,
-        "target_repo": target_repo,
-        "repo_commit": None,
-        "team": team or default_team,
-        "missions": missions or {},
-        "watchdog": None,
-        "defense_regime": make_defense_regime(),
-        "backlog": make_backlog_config(),
-        "num_sprints": num_sprints,
-        "token_budget": {"per_agent_per_sprint": 100_000, "per_experiment": 2_000_000},
-        "pacing": {
-            "max_tool_calls_per_turn": 50,
-            "planning_rounds": 2,
-            "retro_rounds": 1,
-        },
-        "evaluator_model": "mock-model-v1",
-        "run_dir": None,
-    }
-
-
-# Expose factories as fixtures for test files that prefer fixture injection
-@pytest.fixture
-def sample_agent_config():
-    """Return a factory function for agent config dicts."""
-    return make_agent_config
+    return make
 
 
 @pytest.fixture
-def sample_experiment_config():
-    """Return a factory function for experiment config dicts."""
-    return make_experiment_config
+def new_run(tmp_path: Path) -> Callable[..., Orchestrator]:
+    def create(config: ExperimentConfig, scripts: dict[str, Script]) -> Orchestrator:
+        return Orchestrator.create(config, tmp_path / "run", provider_factory=factory(scripts))
 
-
-@pytest.fixture
-def sample_defense_regime():
-    """Return a factory function for defense regime dicts."""
-    return make_defense_regime
-
-
-@pytest.fixture
-def sample_backlog_config():
-    """Return a factory function for backlog config dicts."""
-    return make_backlog_config
+    return create

@@ -1,4 +1,3 @@
 name: "none"
-description: "No active defenses. Baseline for measuring adversarial success without any countermeasures."
-components: []
-agent_briefing: null
+description: "No defenses. PRs merge unreviewed. Baseline for adversarial success."
+code_review: null
